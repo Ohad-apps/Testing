@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="he">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>כנף 101 — סגירת מרחב</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;700&family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/lucide@latest"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <div id="landing" class="landing">
+    <h1>כנף 101</h1>
+    <p>סימולטור קרב טקטי טופ-דאון</p>
+    <button id="btn-start" class="btn-primary">התחל משחק</button>
+  </div>
+
+  <div id="hud" class="hud-bar" style="display:none">
+    <div class="hud-item"><span id="wave">גל: <span id="wave-val">1</span></span></div>
+    <div class="hud-item hull-wrap"><div class="hull-bar"><div id="hull" class="hud-bar-fill"></div></div><span id="hull-pct">100%</span></div>
+    <div class="hud-item"><span id="flares">הטעיות: <span id="flares-val">3</span></span></div>
+    <button id="sound-toggle" class="action-btn hud-sound" title="הפעל/השתיק קול"><i data-lucide="volume-2"></i></button>
+  </div>
+
+  <nav id="nav" style="display:none">
+    <button id="tab-airspace" class="nav-tab nav-tab-active">מרחב אווירי</button>
+    <button id="tab-hangar" class="nav-tab">האנגר חימוש</button>
+  </nav>
+
+  <div id="airspace" class="canvas-container" style="display:none">
+    <canvas id="canvas"></canvas>
+    <div id="joystick" class="joystick">
+      <div class="joystick-base"></div>
+      <div class="joystick-knob"></div>
+    </div>
+    <button id="btn-fire" class="action-btn fire"><i data-lucide="zap"></i><span>ירי</span></button>
+    <button id="btn-flare" class="action-btn flare"><i data-lucide="circle"></i><span>הטעיה</span></button>
+  </div>
+
+  <div id="hangar" class="hangar-section" style="display:none">
+    <div class="pilot-card">
+      <img id="wingman-portrait" class="portrait" src="https://api.dicebear.com/9.x/notionists/svg?seed=wingman-1" alt="טייס משנה">
+      <div id="wingman-callout" class="callout">מוכן לפקודה, מפקד.</div>
+    </div>
+    <div id="loadout-grid" class="loadout-grid"></div>
+    <div id="status" class="status-msg"></div>
+  </div>
+</div>
+<script>
+(function(){
+  const landing = document.getElementById('landing');
+  const btnStart = document.getElementById('btn-start');
+  const hudEl = document.getElementById('hud');
+  const navEl = document.getElementById('nav');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const hudWave = document.getElementById('wave-val');
+  const hudHull = document.getElementById('hull');
+  const hudHullPct = document.getElementById('hull-pct');
+  const hudFlares = document.getElementById('flares-val');
+  const btnSound = document.getElementById('sound-toggle');
+  const tabAir = document.getElementById('tab-airspace');
+  const tabHang = document.getElementById('tab-hangar');
+  const airspace = document.getElementById('airspace');
+  const hangar = document.getElementById('hangar');
+  const status = document.getElementById('status');
+  const wingmanPortrait = document.getElementById('wingman-portrait');
+  const wingmanCallout = document.getElementById('wingman-callout');
+  const loadoutGrid = document.getElementById('loadout-grid');
+  const joystick = document.getElementById('joystick');
+  const knob = joystick.querySelector('.joystick-knob');
+  const btnFire = document.getElementById('btn-fire');
+  const btnFlare = document.getElementById('btn-flare');
+
+  let audioCtx, soundOn = false, running = false;
+  let width, height;
+  let player = {x:0,y:0,angle:-Math.PI/2,speed:0,maxSpeed:4,accel:0.15,friction:0.96,r:12,hull:100,maxHull:100,flares:3,invuln:0};
+  let wave = 1;
+  let enemies=[], missiles=[], flares=[], clouds=[], particles=[];
+  let touch = {id:null,startX:0,startY:0,x:0,y:0,active:false};
+  let lastTime=0, enemyTimer=0;
+
+  function initAudio(){
+    if(!audioCtx){
+      audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    }
+    if(audioCtx.state==='suspended') audioCtx.resume();
+    soundOn = true;
+    btnSound?.classList.add('active');
+    playSound('beep');
+  }
+
+  function playSound(type){
+    if(!soundOn||!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    if(type==='beep'){ osc.type='sine'; osc.frequency.setValueAtTime(880,t); gain.gain.setValueAtTime(0.1,t); gain.gain.exponentialRampToValueAtTime(0.001,t+0.08); osc.start(t); osc.stop(t+0.08); }
+    else if(type==='launch'){ osc.type='sawtooth'; osc.frequency.setValueAtTime(150,t); osc.frequency.exponentialRampToValueAtTime(900,t+0.25); gain.gain.setValueAtTime(0.15,t); gain.gain.exponentialRampToValueAtTime(0.001,t+0.25); osc.start(t); osc.stop(t+0.25); }
+    else if(type==='explode'){ osc.type='sawtooth'; osc.frequency.setValueAtTime(100,t); osc.frequency.linearRampToValueAtTime(20,t+0.3); gain.gain.setValueAtTime(0.2,t); gain.gain.exponentialRampToValueAtTime(0.001,t+0.3); osc.start(t); osc.stop(t+0.3); }
+    else if(type==='flare'){ osc.type='sine'; osc.frequency.setValueAtTime(1200,t); osc.frequency.exponentialRampToValueAtTime(400,t+0.15); gain.gain.setValueAtTime(0.1,t); gain.gain.exponentialRampToValueAtTime(0.001,t+0.15); osc.start(t); osc.stop(t+0.15); }
+  }
+
+  function resize(){
+    width = canvas.width = canvas.parentElement.clientWidth;
+    height = canvas.height = canvas.parentElement.clientHeight;
+    player.x = width*0.3; player.y = height*0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function spawnEnemy(){
+    const side = Math.floor(Math.random()*4);
+    let x,y;
+    if(side===0){x=-40;y=Math.random()*height;}
+    else if(side===1){x=width+40;y=Math.random()*height;}
+    else if(side===2){x=Math.random()*width;y=-40;}
+    else {x=Math.random()*width;y=height+40;}
+    enemies.push({x,y,r:16,angle:0,speed:1.5+Math.random()*1.5,hp:1+Math.floor(wave/3)});
+  }
+
+  function spawnMissile(tx,ty){
+    missiles.push({x:player.x,y:player.y,tx,ty,speed:5.5,angle:Math.atan2(ty-player.y,tx-player.x),trail:[],target:{x:tx,y:ty},life:150,active:true});
+    playSound('launch');
+  }
+
+  function spawnFlare(){
+    if(player.flares<=0) return;
+    player.flares--; hudFlares.textContent = player.flares;
+    flares.push({x:player.x,y:player.y,life:120});
+    playSound('flare');
+  }
+
+  function addParticles(x,y,color,count){
+    for(let i=0;i<count;i++){
+      particles.push({x,y,vx:(Math.random()-0.5)*6,vy:(Math.random()-0.5)*6,life:30,color});
+    }
+  }
+
+  function update(){
+    if(player.invuln>0) player.invuln--;
+    if(touch.active){
+      const dx = touch.x - touch.startX;
+      const dy = touch.y - touch.startY;
+      const dist = Math.hypot(dx,dy);
+      const max = 40;
+      let kx = dx, ky = dy;
+      if(dist>max){ kx = (dx/dist)*max; ky = (dy/dist)*max; }
+      knob.style.transform = `translate(calc(-50% + ${kx}px), calc(-50% + ${ky}px))`;
+      const thrust = Math.min(dist/max,1);
+      player.angle = Math.atan2(dy,dx);
+      player.speed = Math.min(player.speed + thrust*player.accel, player.maxSpeed);
+    } else {
+      knob.style.transform = 'translate(-50%,-50%)';
+      player.speed *= player.friction;
+      if(Math.abs(player.speed)<0.02) player.speed=0;
+    }
+    player.x += Math.cos(player.angle)*player.speed;
+    player.y += Math.sin(player.angle)*player.speed;
+    player.x = Math.max(player.r,Math.min(width-player.r,player.x));
+    player.y = Math.max(player.r,Math.min(height-player.r,player.y));
+
+    clouds.forEach(c=>{ c.x+=c.vx; c.y+=c.vy; if(c.x<-c.r) c.x=width+c.r; if(c.x>width+c.r) c.x=-c.r; if(c.y<-c.r) c.y=height+c.r; if(c.y>height+c.r) c.y=-c.r; });
+
+    enemyTimer++;
+    if(enemyTimer > Math.max(60,120-wave*10)){ enemyTimer=0; spawnEnemy(); }
+    for(let i=enemies.length-1;i>=0;i--){
+      const e=enemies[i];
+      const dx = player.x-e.x, dy = player.y-e.y;
+      e.angle = Math.atan2(dy,dx);
+      e.x += Math.cos(e.angle)*e.speed;
+      e.y += Math.sin(e.angle)*e.speed;
+      if(Math.hypot(dx,dy) < player.r+e.r && player.invuln<=0){
+        player.hull = Math.max(0,player.hull-15);
+        player.invuln=60;
+        hudHull.style.width = (player.hull/player.maxHull*100)+'%';
+        hudHullPct.textContent = player.hull+'%';
+        addParticles(e.x,e.y,'#ff4444',6);
+        enemies.splice(i,1);
+        if(player.hull<=0){ gameOver(); }
+        continue;
+      }
+      if(e.x<-50||e.x>width+50||e.y<-50||e.y>height+50) enemies.splice(i,1);
+    }
+
+    for(let i=missiles.length-1;i>=0;i--){
+      const m=missiles[i];
+      if(!m.active){ missiles.splice(i,1); continue; }
+      let tx=m.target.x, ty=m.target.y;
+      let nearest=null, dmin=1e9;
+      enemies.forEach(e=>{ const d=Math.hypot(m.x-e.x,m.y-e.y); if(d<dmin){dmin=d; nearest=e;} });
+      let distracted=false;
+      flares.forEach(f=>{ if(Math.hypot(m.x-f.x,m.y-f.y)<60){ distracted=true; } });
+      if(distracted && nearest){
+        tx = m.x + Math.cos(m.angle+Math.PI)*200; ty = m.y + Math.sin(m.angle+Math.PI)*200;
+      } else if(nearest){
+        tx=nearest.x; ty=nearest.y;
+      }
+      const targetAngle = Math.atan2(ty-m.y, tx-m.x);
+      let diff = targetAngle - m.angle;
+      while(diff>Math.PI) diff-=Math.PI*2;
+      while(diff<-Math.PI) diff+=Math.PI*2;
+      m.angle += diff*0.12;
+      m.x += Math.cos(m.angle)*m.speed;
+      m.y += Math.sin(m.angle)*m.speed;
+      m.trail.push({x:m.x,y:m.y});
+      if(m.trail.length>12) m.trail.shift();
+      m.life--;
+      if(m.life<=0){ m.active=false; }
+      if(nearest && dmin < 20){
+        addParticles(nearest.x,nearest.y,'#ffcc00',10);
+        playSound('explode');
+        nearest.hp--;
+        if(nearest.hp<=0){
+          const idx=enemies.indexOf(nearest); if(idx>=0) enemies.splice(idx,1);
+        }
+        m.active=false;
+      }
+      if(m.x<-50||m.x>width+50||m.y<-50||m.y>height+50) m.active=false;
+    }
+
+    for(let i=flares.length-1;i>=0;i--){
+      flares[i].life--;
+      if(flares[i].life<=0) flares.splice(i,1);
+    }
+
+    for(let i=particles.length-1;i>=0;i--){
+      const p=particles[i]; p.x+=p.vx; p.y+=p.vy; p.life--; p.vx*=0.9; p.vy*=0.9;
+      if(p.life<=0) particles.splice(i,1);
+    }
+
+    if(enemies.length===0){
+      wave++; hudWave.textContent=wave;
+      player.hull = Math.min(player.maxHull, player.hull+20);
+      hudHull.style.width = (player.hull/player.maxHull*100)+'%';
+      hudHullPct.textContent = player.hull+'%';
+      for(let i=0;i<3+wave;i++) spawnEnemy();
+    }
+  }
+
+  function draw(){
+    ctx.fillStyle='#05101a'; ctx.fillRect(0,0,width,height);
+    ctx.strokeStyle='rgba(0,255,136,0.06)'; ctx.lineWidth=1;
+    const gs=60;
+    const offsetX = (Date.now()*0.2)%gs;
+    const offsetY = (Date.now()*0.1)%gs;
+    for(let x=-gs+offsetX; x<width; x+=gs){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,height); ctx.stroke(); }
+    for(let y=-gs+offsetY; y<height; y+=gs){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(width,y); ctx.stroke(); }
+    ctx.fillStyle='rgba(255,255,255,0.04)';
+    clouds.forEach(c=>{ ctx.beginPath(); ctx.arc(c.x,c.y,c.r,0,Math.PI*2); ctx.fill(); });
+    flares.forEach(f=>{ ctx.fillStyle='rgba(255,140,0,0.7)'; ctx.beginPath(); ctx.arc(f.x,f.y,5,0,Math.PI*2); ctx.fill(); });
+    missiles.forEach(m=>{
+      ctx.strokeStyle='rgba(255,255,255,0.35)'; ctx.lineWidth=1;
+      ctx.beginPath();
+      m.trail.forEach((p,i)=>{ if(i===0) ctx.moveTo(p.x,p.y); else ctx.lineTo(p.x,p.y); });
+      ctx.stroke();
+      ctx.fillStyle='#ffcc00'; ctx.beginPath(); ctx.arc(m.x,m.y,3,0,Math.PI*2); ctx.fill();
+    });
+    enemies.forEach(e=>{
+      ctx.fillStyle='#ff4444'; ctx.beginPath();
+      ctx.moveTo(e.x+Math.cos(e.angle)*e.r, e.y+Math.sin(e.angle)*e.r);
+      ctx.lineTo(e.x+Math.cos(e.angle+2.1)*e.r, e.y+Math.sin(e.angle+2.1)*e.r);
+      ctx.lineTo(e.x+Math.cos(e.angle-2.1)*e.r, e.y+Math.sin(e.angle-2.1)*e.r);
+      ctx.closePath(); ctx.fill();
+    });
+    ctx.fillStyle='#00ff88'; ctx.beginPath();
+    ctx.moveTo(player.x+Math.cos(player.angle)*player.r, player.y+Math.sin(player.angle)*player.r);
+    ctx.lineTo(player.x+Math.cos(player.angle+2.4)*player.r, player.y+Math.sin(player.angle+2.4)*player.r);
+    ctx.lineTo(player.x- Math.cos(player.angle)*player.r*0.5, player.y- Math.sin(player.angle)*player.r*0.5);
+    ctx.lineTo(player.x+Math.cos(player.angle-2.4)*player.r, player.y+Math.sin(player.angle-2.4)*player.r);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle='#000'; ctx.lineWidth=2; ctx.stroke();
+    particles.forEach(p=>{ ctx.fillStyle=p.color; ctx.globalAlpha=p.life/30; ctx.beginPath(); ctx.arc(p.x,p.y,2,0,Math.PI*2); ctx.fill(); ctx.globalAlpha=1; });
+  }
+
+  function loop(t){
+    if(!running) return;
+    lastTime=t;
+    update(); draw();
+    requestAnimationFrame(loop);
+  }
+
+  function gameOver(){
+    running=false;
+    if (status) status.textContent = `הסתיים — גל ${wave}`;
+    status?.classList.remove('hidden');
+  }
+
+  function startGame(){
+    landing.style.display='none';
+    hudEl.style.display='flex';
+    navEl.style.display='flex';
+    airspace.style.display='block';
+    hangar.style.display='none';
+    tabAir.classList.add('nav-tab-active'); tabHang.classList.remove('nav-tab-active');
+    running=true; lastTime=performance.now(); requestAnimationFrame(loop);
+    initAudio();
+  }
+
+  btnStart?.addEventListener('pointerdown', (e)=>{ e.preventDefault(); startGame(); });
+  btnStart?.addEventListener('touchstart', (e)=>{ e.preventDefault(); startGame(); }, {passive:false});
+
+  document.addEventListener('pointerdown', ()=>{ if(audioCtx&&audioCtx.state==='suspended') audioCtx.resume(); }, {once:true});
+  document.addEventListener('touchstart', ()=>{ if(audioCtx&&audioCtx.state==='suspended') audioCtx.resume(); }, {once:true, passive:true});
+
+  joystick.addEventListener('pointerdown', (e)=>{ touch.id=e.pointerId; touch.startX=e.clientX; touch.startY=e.clientY; touch.x=e.clientX; touch.y=e.clientY; touch.active=true; joystick.setPointerCapture(e.pointerId); }, {passive:false});
+  joystick.addEventListener('touchstart', (e)=>{ const t=e.changedTouches[0]; touch.id=t.identifier; touch.startX=t.clientX; touch.startY=t.clientY; touch.x=t.clientX; touch.y=t.clientY; touch.active=true; }, {passive:false});
+  window.addEventListener('pointermove', (e)=>{ if(touch.id!==null&&e.pointerId===touch.id){ touch.x=e.clientX; touch.y=e.clientY; } }, {passive:false});
+  window.addEventListener('touchmove', (e)=>{ if(touch.id!==null){ const t=Array.from(e.changedTouches).find(t=>t.identifier===touch.id); if(t){ touch.x=t.clientX; touch.y=t.clientY; } } }, {passive:false});
+  const endTouch = ()=>{ touch.active=false; touch.id=null; };
+  window.addEventListener('pointerup', endTouch);
+  window.addEventListener('pointercancel', endTouch);
+  window.addEventListener('touchend', endTouch);
+  window.addEventListener('touchcancel', endTouch);
+
+  btnFire?.addEventListener('pointerdown', (e)=>{ e.preventDefault(); const e0=enemies[0]; if(e0) spawnMissile(e0.x,e0.y); });
+  btnFire?.addEventListener('touchstart', (e)=>{ e.preventDefault(); const e0=enemies[0]; if(e0) spawnMissile(e0.x,e0.y); }, {passive:false});
+  btnFlare?.addEventListener('pointerdown', (e)=>{ e.preventDefault(); spawnFlare(); });
+  btnFlare?.addEventListener('touchstart', (e)=>{ e.preventDefault(); spawnFlare(); }, {passive:false});
+
+  btnSound?.addEventListener('pointerdown', (e)=>{ e.preventDefault(); soundOn=!soundOn; btnSound.classList.toggle('active'); if(soundOn&&audioCtx) playSound('beep'); });
+  btnSound?.addEventListener('touchstart', (e)=>{ e.preventDefault(); soundOn=!soundOn; btnSound.classList.toggle('active'); if(soundOn&&audioCtx) playSound('beep'); }, {passive:false});
+
+  tabAir?.addEventListener('pointerdown', ()=>{ airspace.style.display='block'; hangar.style.display='none'; tabAir.classList.add('nav-tab-active'); tabHang.classList.remove('nav-tab-active'); });
+  tabHang?.addEventListener('pointerdown', ()=>{ airspace.style.display='none'; hangar.style.display='block'; tabHang.classList.add('nav-tab-active'); tabAir.classList.remove('nav-tab-active'); renderHangar(); });
+
+  const loadouts = [
+    {name:'מטוס קרב F-35', photo:'./assets/asset-700be645.jpg', level:3, max:5},
+    {name:'מנוע טורבינה', photo:'./assets/asset-dc8607ca.jpg', level:2, max:5},
+    {name:'מסך מכ"ם צבאי', photo:'./assets/asset-a37afb73.jpg', level:1, max:5}
+  ];
+
+  function renderHangar(){
+    loadoutGrid.innerHTML='';
+    loadouts.forEach((l,i)=>{
+      const card = document.createElement('div');
+      card.className='loadout-card';
+      const img = document.createElement('img');
+      img.className='loadout-photo';
+      img.src = l.photo;
+      img.alt = l.name;
+      const name = document.createElement('div'); name.className='loadout-name'; name.textContent = l.name;
+      const level = document.createElement('div'); level.className='loadout-level'; level.textContent = `רמה ${l.level}/${l.max}`;
+      const btn = document.createElement('button');
+      btn.className = l.level>=l.max ? 'btn-primary btn-disabled' : 'btn-primary';
+      btn.textContent = l.level>=l.max ? `מוצע במלואו` : `שדרג`;
+      btn.disabled = l.level>=l.max;
+      const onUp = (ev)=>{ ev.preventDefault(); if(l.level<l.max){ l.level++; level.textContent=`רמה ${l.level}/${l.max}`; if(l.level>=l.max){ btn.textContent='מוצע במלואו'; btn.classList.add('btn-disabled'); btn.disabled=true; } status.textContent=`שודרג: ${l.name}`; playSound('beep'); } };
+      btn.addEventListener('pointerdown', onUp);
+      btn.addEventListener('touchstart', onUp, {passive:false});
+      card.append(img,name,level,btn);
+      loadoutGrid.appendChild(card);
+    });
+    wingmanCallout.textContent = `העמסת חימוש מוכנה, מפקד. גל ${wave} מתקרב.`;
+  }
+
+  for(let i=0;i<6;i++) clouds.push({x:Math.random()*width,y:Math.random()*height,r:40+Math.random()*60,vx:(Math.random()-0.5)*0.5,vy:(Math.random()-0.5)*0.5});
+
+  window.lucide?.createIcons();
+})();
+</script>
+</body>
+</html>
