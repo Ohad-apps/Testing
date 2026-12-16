@@ -52,12 +52,14 @@ let lastTime = 0;
 let frameId = 0;
 
 function resizeCanvas() {
-  const rect = $('canvas-container').getBoundingClientRect();
-  canvas.width = rect.width * devicePixelRatio;
-  canvas.height = rect.height * devicePixelRatio;
+  const container = $('canvas-container') || canvas.parentElement;
+  const rect = container.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, rect.width * dpr);
+  canvas.height = Math.max(1, rect.height * dpr);
   canvas.style.width = rect.width + 'px';
   canvas.style.height = rect.height + 'px';
-  ctx.scale(devicePixelRatio, devicePixelRatio);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   state.player.x = rect.width / 2;
   state.player.y = rect.height / 2;
   initClouds(rect.width, rect.height);
@@ -82,7 +84,8 @@ function unlockAudio() {
   if (state.unlocked) return;
   state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   state.unlocked = true;
-  $('sound-toggle').textContent = '🔊';
+  const btn = $('sound-toggle');
+  if (btn) btn.textContent = '🔊';
 }
 
 function playTone(freq, dur, type = 'sine', vol = 0.1, start = 0) {
@@ -137,8 +140,8 @@ function playUpgrade() {
 }
 
 function spawnEnemy() {
-  const w = canvas.width / devicePixelRatio;
-  const h = canvas.height / devicePixelRatio;
+  const w = canvas.width / (window.devicePixelRatio || 1);
+  const h = canvas.height / (window.devicePixelRatio || 1);
   const side = Math.floor(Math.random() * 4);
   let x, y;
   const margin = 80;
@@ -205,8 +208,8 @@ function updatePlayer(dt) {
   p.x += p.vx * dt * 60;
   p.y += p.vy * dt * 60;
 
-  const w = canvas.width / devicePixelRatio;
-  const h = canvas.height / devicePixelRatio;
+  const w = canvas.width / (window.devicePixelRatio || 1);
+  const h = canvas.height / (window.devicePixelRatio || 1);
   const margin = 40;
   p.x = Math.max(margin, Math.min(w - margin, p.x));
   p.y = Math.max(margin, Math.min(h - margin, p.y));
@@ -367,14 +370,18 @@ function checkWaveClear() {
 }
 
 function updateHUD() {
-  $('wave').textContent = `גל ${state.wave}`;
-  $('hull').style.width = `${(state.hull / state.maxHull) * 100}%`;
-  $('flares').textContent = `נורים: ${state.flares}/${state.maxFlares}`;
+  const waveEl = $('wave');
+  const hullEl = $('hull');
+  const flaresEl = $('flares');
+  if (waveEl) waveEl.textContent = `גל ${state.wave}`;
+  if (hullEl) hullEl.style.width = `${(state.hull / state.maxHull) * 100}%`;
+  if (flaresEl) flaresEl.textContent = `נורים: ${state.flares}/${state.maxFlares}`;
 }
 
 function render() {
-  const w = canvas.width / devicePixelRatio;
-  const h = canvas.height / devicePixelRatio;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.width / dpr;
+  const h = canvas.height / dpr;
   ctx.clearRect(0, 0, w, h);
 
   ctx.fillStyle = '#0a1418';
@@ -389,6 +396,15 @@ function render() {
   for (let y = 0; y <= h; y += gridSize) {
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
   }
+
+  const sweepAngle = (performance.now() / 2000) % (Math.PI * 2);
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(sweepAngle);
+  ctx.strokeStyle = 'rgba(0, 255, 136, 0.15)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -Math.max(w, h)); ctx.stroke();
+  ctx.restore();
 
   for (const c of state.clouds) {
     ctx.fillStyle = `rgba(60, 90, 100, ${c.opacity})`;
@@ -524,10 +540,11 @@ function gameLoop(time) {
   const dt = (time - lastTime) / 1000;
   lastTime = time;
 
-  const w = canvas.width / devicePixelRatio;
-  const h = canvas.height / devicePixelRatio;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.width / dpr;
+  const h = canvas.height / dpr;
 
-  if (state.running && state.hull > 0) {
+  if (state.running && state.tab === 'airspace' && state.hull > 0) {
     updatePlayer(dt);
     updateEnemies(dt);
     updateMissiles(dt);
@@ -550,29 +567,39 @@ function showCallout() {
   const wm = state.wingmen[state.currentWingman];
   state.currentWingman = (state.currentWingman + 1) % state.wingmen.length;
   const callout = state.callouts[Math.floor(Math.random() * state.callouts.length)];
-  $('wingman-portrait').src = `https://api.dicebear.com/9.x/notionists/svg?seed=${wm.seed}`;
-  $('wingman-callout').textContent = callout;
-  $('wingman-callout').setAttribute('data-callsign', wm.callsign);
+  const portrait = $('wingman-portrait');
+  const calloutEl = $('wingman-callout');
+  if (portrait) portrait.src = `https://api.dicebear.com/9.x/notionists/svg?seed=${wm.seed}`;
+  if (calloutEl) {
+    calloutEl.textContent = callout;
+    calloutEl.setAttribute('data-callsign', wm.callsign);
+  }
 }
 
 function switchTab(tab) {
   state.tab = tab;
-  $('tab-airspace').classList.toggle('nav-tab-active', tab === 'airspace');
-  $('tab-hangar').classList.toggle('nav-tab-active', tab === 'hangar');
-  $('airspace').style.display = tab === 'airspace' ? 'block' : 'none';
-  $('hangar').style.display = tab === 'hangar' ? 'block' : 'none';
+  const tabAir = $('tab-airspace');
+  const tabHang = $('tab-hangar');
+  const airspace = $('airspace');
+  const hangar = $('hangar');
+  if (tabAir) tabAir.classList.toggle('nav-tab-active', tab === 'airspace');
+  if (tabHang) tabHang.classList.toggle('nav-tab-active', tab === 'hangar');
+  if (airspace) airspace.style.display = tab === 'airspace' ? 'block' : 'none';
+  if (hangar) hangar.style.display = tab === 'hangar' ? 'block' : 'none';
+  resizeCanvas();
   if (tab === 'hangar') renderHangar();
 }
 
 function renderHangar() {
   const grid = $('loadout-grid');
+  if (!grid) return;
   grid.innerHTML = '';
   const upgrades = [
-    { key: 'engine', name: 'מנוע סילון', desc: 'מהירות מרבית', icon: './assets/asset-dc8607ca.jpg' },
-    { key: 'radar', name: 'מכ"ם טקטי', desc: 'טווח נעילה', icon: './assets/asset-a37afb73.jpg' },
-    { key: 'missiles', name: 'טילים מונחים', desc: 'כוח הרס', icon: './assets/asset-617c3d27.jpg' },
-    { key: 'flares', name: 'מערכת נורים', desc: 'מלאי נורים', icon: './assets/asset-77978db5.jpg' },
-    { key: 'armor', name: 'שריון מחוזק', desc: 'עמידות גוף', icon: './assets/asset-31b6f6f9.jpg' }
+    { key: 'engine', name: 'מנוע סילון', desc: 'מהירות מרבית', icon: 'https://api.dicebear.com/9.x/shapes/svg?seed=fighter-jet' },
+    { key: 'radar', name: 'מכ"ם טקטי', desc: 'טווח נעילה', icon: './assets/asset-ae0c5028.jpg' },
+    { key: 'missiles', name: 'טילים מונחים', desc: 'כוח הרס', icon: 'https://api.dicebear.com/9.x/shapes/svg?seed=fighter-jet' },
+    { key: 'flares', name: 'מערכת נורים', desc: 'מלאי נורים', icon: './assets/asset-9774a7bf.jpg' },
+    { key: 'armor', name: 'שריון מחוזק', desc: 'עמידות גוף', icon: './assets/asset-ae0c5028.jpg' }
   ];
   for (const u of upgrades) {
     const up = state.upgrades[u.key];
@@ -591,7 +618,9 @@ function renderHangar() {
     `;
     grid.appendChild(card);
   }
-  $('status').textContent = `ניקוד: ${state.score} | גל: ${state.wave}`;
+  const status = $('status');
+  if (status) status.textContent = `ניקוד: ${state.score} | גל: ${state.wave}`;
+  window.lucide?.createIcons?.();
 }
 
 function handleUpgrade(e) {
@@ -632,6 +661,7 @@ function setupInput() {
   const baseRect = () => joystick.getBoundingClientRect();
 
   function moveKnob(clientX, clientY) {
+    if (!joystick || !knob) return;
     const rect = baseRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
@@ -646,12 +676,13 @@ function setupInput() {
   }
 
   function resetKnob() {
+    if (!knob) return;
     knob.style.transform = 'translate(0, 0)';
     state.input.dx = 0;
     state.input.dy = 0;
   }
 
-  joystick.addEventListener('pointerdown', (e) => {
+  joystick?.addEventListener('pointerdown', (e) => {
     if (!state.unlocked) unlockAudio();
     if (state.input.joystickActive) return;
     state.input.joystickActive = true;
@@ -680,33 +711,39 @@ function setupInput() {
     resetKnob();
   });
 
-  $('btn-fire').addEventListener('pointerdown', (e) => {
+  const btnFire = $('btn-fire');
+  btnFire?.addEventListener('pointerdown', (e) => {
     if (!state.unlocked) unlockAudio();
     state.input.firing = true;
     e.target.setPointerCapture(e.pointerId);
   });
-  $('btn-fire').addEventListener('pointerup', (e) => { state.input.firing = false; });
-  $('btn-fire').addEventListener('pointercancel', (e) => { state.input.firing = false; });
+  btnFire?.addEventListener('pointerup', (e) => { state.input.firing = false; });
+  btnFire?.addEventListener('pointercancel', (e) => { state.input.firing = false; });
 
-  $('btn-flare').addEventListener('pointerdown', (e) => {
+  const btnFlare = $('btn-flare');
+  btnFlare?.addEventListener('pointerdown', (e) => {
     if (!state.unlocked) unlockAudio();
     if (state.flares > 0 && state.hull > 0) {
       spawnFlare(state.player.x, state.player.y, state.player.angle + Math.PI);
     }
   });
 
-  $('sound-toggle').addEventListener('click', () => {
+  const soundToggle = $('sound-toggle');
+  soundToggle?.addEventListener('click', () => {
     if (!state.unlocked) unlockAudio();
     state.soundOn = !state.soundOn;
-    $('sound-toggle').textContent = state.soundOn ? '🔊' : '🔇';
+    soundToggle.textContent = state.soundOn ? '🔊' : '🔇';
   });
 
-  $('tab-airspace').addEventListener('click', () => switchTab('airspace'));
-  $('tab-hangar').addEventListener('click', () => switchTab('hangar'));
+  const tabAir = $('tab-airspace');
+  const tabHang = $('tab-hangar');
+  tabAir?.addEventListener('click', () => switchTab('airspace'));
+  tabHang?.addEventListener('click', () => switchTab('hangar'));
 
-  $('loadout-grid').addEventListener('click', handleUpgrade);
+  const loadoutGrid = $('loadout-grid');
+  loadoutGrid?.addEventListener('click', handleUpgrade);
 
-  canvas.addEventListener('click', () => {
+  canvas?.addEventListener('click', () => {
     if (!state.unlocked) unlockAudio();
     if (state.hull <= 0) restartGame();
   });
@@ -715,6 +752,44 @@ function setupInput() {
     if (!state.unlocked) unlockAudio();
     if (e.code === 'Space' && state.flares > 0 && state.hull > 0) spawnFlare(state.player.x, state.player.y, state.player.angle + Math.PI);
   });
+
+  const btnStart = $('btn-start');
+  btnStart?.addEventListener('click', () => {
+    if (!state.unlocked) unlockAudio();
+    startGame();
+  });
+}
+
+function startGame() {
+  const landing = $('landing');
+  const hud = $('hud');
+  const nav = $('nav');
+  const airspace = $('airspace');
+  if (landing) landing.style.display = 'none';
+  if (hud) hud.style.display = 'flex';
+  if (nav) nav.style.display = 'flex';
+  if (airspace) airspace.style.display = 'block';
+  state.running = true;
+  state.tab = 'airspace';
+  state.wave = 1;
+  state.hull = state.maxHull;
+  state.flares = state.maxFlares;
+  state.score = 0;
+  state.enemies = [];
+  state.missiles = [];
+  state.flaresList = [];
+  state.particles = [];
+  const dpr = window.devicePixelRatio || 1;
+  state.player.x = canvas.width / dpr / 2;
+  state.player.y = canvas.height / dpr / 2;
+  state.player.vx = 0;
+  state.player.vy = 0;
+  state.player.speed = 0;
+  state.player.angle = 0;
+  updateHUD();
+  setTimeout(() => {
+    for (let i = 0; i < 3; i++) spawnEnemy();
+  }, 500);
 }
 
 function restartGame() {
@@ -726,8 +801,9 @@ function restartGame() {
   state.missiles = [];
   state.flaresList = [];
   state.particles = [];
-  state.player.x = canvas.width / devicePixelRatio / 2;
-  state.player.y = canvas.height / devicePixelRatio / 2;
+  const dpr = window.devicePixelRatio || 1;
+  state.player.x = canvas.width / dpr / 2;
+  state.player.y = canvas.height / dpr / 2;
   state.player.vx = 0;
   state.player.vy = 0;
   state.player.speed = 0;
@@ -744,8 +820,6 @@ function init() {
   updateHUD();
   renderHangar();
   showCallout();
-  for (let i = 0; i < 3; i++) spawnEnemy();
-  state.running = true;
   requestAnimationFrame(gameLoop);
 }
 
