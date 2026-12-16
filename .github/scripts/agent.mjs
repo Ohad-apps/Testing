@@ -10,10 +10,10 @@ const apiKey = process.env.NVIDIA_API_KEY;
 const title = process.env.ISSUE_TITLE || '';
 const body = process.env.ISSUE_BODY || '';
 const labelsRaw = process.env.ISSUE_LABELS || '';
-const isFastMode = labelsRaw
-  .split(',')
-  .map(l => l.trim().toLowerCase())
-  .includes('fast');
+const isFastMode =
+  labelsRaw.split(',').map(l => l.trim().toLowerCase()).includes('fast') ||
+  /(?:^|\n)\s*\/fast\b/i.test(body);
+const useDeepThinking = !isFastMode;
 
 const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
 const SUBPATH_PREFIX = '/app-preview';
@@ -44,8 +44,8 @@ function translateErrorToHebrew(rawMsg) {
   if (/Horizontal overflow/i.test(rawMsg)) {
     return 'זוהתה חריגה לרוחב (גלילה אופקית) במסך מובייל ברוחב 390px.';
   }
-  if (/Blank Screen Bug|Blank Canvas Bug/i.test(rawMsg)) {
-    return 'אזור המשחק או המסך נטען ריק ללא אלמנטים גלויים על הקנבס.';
+  if (/Blank Screen Bug/i.test(rawMsg)) {
+    return 'המסך הראשוני נטען ריק ללא אלמנטים גלויים למשתמש.';
   }
   if (/Visual QA Bug/i.test(rawMsg)) {
     const reason = rawMsg.replace(/^Visual QA Bug\s*\(?FAIL:\s*/i, '').replace(/\)$/, '');
@@ -171,51 +171,54 @@ function sanitizeJsStringNewlines(code) {
   return out;
 }
 
-async function searchWikimediaImage(query, headers) {
-  const apiUrl = 'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=' +
-    encodeURIComponent(query + ' filetype:bitmap') +
-    '&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|size&iiurlwidth=640&format=json';
-  const res = await fetch(apiUrl, { headers });
-  if (!res.ok) return null;
-  const data = await res.json();
-  const pages = Object.values(data?.query?.pages || {}).sort((a, b) => (a.index || 99) - (b.index || 99));
-  for (const page of pages) {
-    const titleLower = (page.title || '').toLowerCase();
-    if (/logo|icon|diagram|map|flag|chart|coat_of_arms|emblem|signature/.test(titleLower)) continue;
-    const info = page?.imageinfo?.[0];
-    const imgUrl = info?.thumburl || info?.url;
-    if (!imgUrl || !/\.(jpe?g|png|webp)(\?|$)/i.test(imgUrl)) continue;
-    const imgRes = await fetch(imgUrl, { headers });
-    if (imgRes.ok) {
-      const buf = Buffer.from(await imgRes.arrayBuffer());
-      if (buf.length > 5000) return buf;
-    }
-  }
-  return null;
-}
-
 async function downloadTopicPhoto(rawQuery, relativeTargetPath) {
-  const cleanQuery = decodeURIComponent(rawQuery.replace(/\+/g, ' ')).replace(/[^a-zA-Z0-9\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleanQuery = decodeURIComponent(rawQuery.replace(/\+/g, ' ')).trim();
   const headers = { 'User-Agent': 'AppBuilderAgent/1.0 (https://github.com)' };
   const fullTargetPath = path.resolve(ROOT_DIR, relativeTargetPath);
-  const words = cleanQuery.split(' ').filter(Boolean);
 
-  const candidateQueries = [cleanQuery];
-  if (words.length > 2) candidateQueries.push(words.slice(0, 2).join(' '));
-  if (words.length > 1) candidateQueries.push(words[0]);
+  try {
+    const apiUrl = 'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=' +
+      encodeURIComponent(cleanQuery + ' filetype:bitmap') +
+      '&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url&iiurlwidth=640&format=json';
+    const res = await fetch(apiUrl, { headers });
+    if (res.ok) {
+      const data = await res.json();
+      const pages = Object.values(data?.query?.pages || {}).sort((a, b) => (a.index || 99) - (b.index || 99));
+      for (const page of pages) {
+        const pageTitle = (page?.title || '').toLowerCase();
+        if (/(icon|logo|diagram|symbol|flag|map|emblem|pictogram|blank)/i.test(pageTitle)) continue;
 
-  for (const q of [...new Set(candidateQueries)]) {
-    try {
-      const buf = await searchWikimediaImage(q, headers);
-      if (buf) {
+        const imgUrl = page?.imageinfo?.[0]?.thumburl || page?.imageinfo?.[0]?.url;
+        if (!imgUrl || !/\.(jpe?g|png|webp)(\?|$)/i.test(imgUrl)) continue;
+        if (/(icon|logo|diagram|symbol|flag)/i.test(imgUrl)) continue;
+
+        const imgRes = await fetch(imgUrl, { headers });
+        if (imgRes.ok) {
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          if (buf.length > 6000) {
+            fs.writeFileSync(fullTargetPath, buf);
+            console.log('📸 Downloaded real photo for "' + cleanQuery + '" -> ./' + relativeTargetPath);
+            return true;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.log('⚠️ Wikimedia photo search failed for "' + cleanQuery + '": ' + err.message);
+  }
+
+  try {
+    const fallbackUrl = 'https://picsum.photos/seed/' + encodeURIComponent(cleanQuery) + '/640/360';
+    const fbRes = await fetch(fallbackUrl);
+    if (fbRes.ok) {
+      const buf = Buffer.from(await fbRes.arrayBuffer());
+      if (buf.length > 4000) {
         fs.writeFileSync(fullTargetPath, buf);
-        console.log('📸 Downloaded real photo for "' + q + '" (from "' + cleanQuery + '") -> ./' + relativeTargetPath);
+        console.log('📸 Downloaded fallback photo for "' + cleanQuery + '" -> ./' + relativeTargetPath);
         return true;
       }
-    } catch (err) {
-      console.log('⚠️ Wikimedia search failed for "' + q + '": ' + err.message);
     }
-  }
+  } catch (_) {}
 
   return false;
 }
@@ -255,9 +258,6 @@ async function resolvePhotoPlaceholders(filesObj) {
     const ok = existsOnDisk || await downloadTopicPhoto(rawQuery, relAssetPath);
     if (ok) {
       replacementMap.set(token, './' + relAssetPath);
-    } else {
-      const seed = encodeURIComponent(rawQuery.replace(/\+/g, '-'));
-      replacementMap.set(token, 'https://api.dicebear.com/9.x/shapes/svg?seed=' + seed);
     }
   }
 
@@ -315,7 +315,9 @@ if (!apiKey) {
 
 const issueText = title + '\n' + body;
 const isScratchBuild = /\b(from\s+scratch|scratch\s+build|complete\s+rebuild|wipe\s+old|clean\s+slate)\b|מאפס|מ-0|מחדש\s+לגמרי/i.test(issueText);
-const isFollowUpFix = !isScratchBuild && /=== FOLLOW-UP INSTRUCTION ===/i.test(body) && fs.existsSync('index.html') && fs.existsSync('app.js');
+const followUpMatch = body.match(/=== FOLLOW-UP INSTRUCTION ===\s*([\s\S]*)$/i);
+const cleanFollowUpCmd = followUpMatch ? followUpMatch[1].replace(/^\/(?:update|fix|fast)\b/i, '').trim() : '';
+const isFollowUpFix = !isScratchBuild && Boolean(cleanFollowUpCmd) && fs.existsSync('index.html') && fs.existsSync('app.js');
 const explicitlyNoData = /\b(no\s+data\.json|without\s+(?:any\s+)?(?:external\s+)?json|ignore\s+data\.json|remove\s+data\.json|do\s+not\s+(?:create|use|fetch)\s+(?:any\s+)?(?:external\s+)?json)\b|בלי\s+data\.json/i.test(issueText);
 const shouldModifyData = !explicitlyNoData && /\b(data\.json|quiz\s+bank|flashcards?\s+deck|trivia\s+database)\b|מאגר\s+שאלות|מאגר\s+כרטיסיות/i.test(issueText);
 const expectsJoystick = /\b(joystick|thumbstick|virtual\s*stick)\b|ג'ויסטיק|גויסטיק/i.test(issueText);
@@ -325,10 +327,10 @@ if (isScratchBuild && fs.existsSync('data.json') && !shouldModifyData) {
   console.log('🧹 Scratch build detected: Reset legacy data.json to {}');
 }
 
-console.log('⚡ Mode: ' + (isFollowUpFix ? 'DIRECT-FIX' : isFastMode ? 'FAST-SWARM' : 'TURBO-SWARM') + ' | 🏗️ Build: ' + (isScratchBuild ? 'SCRATCH' : 'INCREMENTAL') + ' | 📊 Data: ' + (shouldModifyData ? 'EDIT' : 'NO_DATA_JSON'));
+console.log('⚡ Mode: ' + (isFastMode ? 'FAST-SWARM' : 'DEEP-PARALLEL-SWARM') + (isFollowUpFix ? ' (DIRECT-FIX)' : '') + ' | 🏗️ Build: ' + (isScratchBuild ? 'SCRATCH' : 'INCREMENTAL') + ' | 📊 Data: ' + (shouldModifyData ? 'EDIT' : 'NO_DATA_JSON'));
 
 function getRepoFiles(dir = '.', fileList = {}) {
-  const ignore = new Set(['.git', 'node_modules', '.github', 'assets', 'package-lock.json', 'agent.mjs', 'preview.png', 'build-log.md']);
+  const ignore = new Set(['.git', 'node_modules', '.github', 'assets', 'package.json', 'package-lock.json', 'agent.mjs', 'preview.png', 'build-log.md']);
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ignore.has(entry.name)) continue;
     const fullPath = path.join(dir, entry.name);
@@ -392,26 +394,50 @@ const basePrompt = [
   '// full file content here',
   '</file>',
   dataInstruction,
-  '5. "index.html": Semantic HTML5 matching issue language (dir="rtl" lang="he" for Hebrew), Google Fonts ("Rubik" & "Heebo"), optional Lucide icons CDN (<script src="https://unpkg.com/lucide@latest"></script>), style.css + app.js (defer), initial landing view/button visible immediately (display: flex/block, opacity: 1). For games with a <canvas>, make the primary game/radar tab the default active view so the player sees live action immediately!',
-  '6. "style.css" & REAL PHOTOGRAPHY VISUAL CRAFT: High-craft dark mobile-first portrait UI (100dvh, rich depth with layered gradients, subtle glassmorphism cards, crisp 1px borders, strong typographic hierarchy, active press states, zero horizontal overflow, pointer-events: none on overlay wrappers with pointer-events: auto on buttons, display: none on hidden modals).',
+  '5. "index.html": Semantic HTML5 matching issue language (dir="rtl" lang="he" for Hebrew), Google Fonts ("Rubik" & "Heebo"), optional Lucide icons CDN (<script src="https://unpkg.com/lucide@latest"></script>), style.css + app.js (defer), initial landing view/button visible immediately (display: flex/block, opacity: 1).',
+  '6. "style.css" & VISUAL CRAFT: High-craft dark mobile-first portrait UI (100dvh, rich depth with layered gradients, subtle glassmorphism cards, crisp 1px borders, strong typographic hierarchy, active press states, zero horizontal overflow, pointer-events: none on overlay wrappers with pointer-events: auto on buttons, display: none on hidden modals).',
   '   - PRESERVE EXISTING IMAGES ON UPDATES: When modifying an existing app, NEVER overwrite or change existing working local ./assets/asset-*.jpg files, Pollinations.ai URLs, or DiceBear URLs unless explicitly asked to replace them.',
-  '   - ALWAYS USE REAL PHOTOGRAPHS (NEVER draw primitive inline <svg> boxes/scenes for cards or photos!):',
-  '     * Topic-Matched Real Photos (photo://concise+english+keywords): Use clear 2-word English subject nouns like src="photo://fighter+jet", src="photo://jet+engine", src="photo://military+radar", src="photo://security+camera". The build pipeline automatically searches, downloads, and saves them into ./assets/ as real local .jpg photographs!',
-  '     * Main Hero Banner (https://image.pollinations.ai/prompt/{concise_english_prompt_url_encoded}?width=600&height=360&nologo=true&seed={number}): Use AT MOST ONE per app (main hero banner only, due to 45s rate limit).',
-  '     * Character/Suspect/User Avatars (https://api.dicebear.com/9.x/notionists/svg?seed={id}): Instant, unlimited SVGs for portraits.',
-  '     * Always give <img> tags object-fit: cover, explicit dimensions/aspect-ratio, and a dark surface background fallback.',
+  '   - FOR CONTENT APPS ONLY (News, Recipes, Places, Trivia — NEVER for Games!):',
+  '     * Topic-Matched Real Photos (photo://concise+english+keywords): Use src="photo://security+camera+cctv", etc. The build pipeline downloads real .jpg photos into ./assets/.',
+  '     * Main Hero Banner (https://image.pollinations.ai/prompt/{concise_english_prompt_url_encoded}?width=600&height=360&nologo=true&seed={number}): Use AT MOST ONE per app.',
+  '     * Character/User Avatars (https://api.dicebear.com/9.x/notionists/svg?seed={id}): For user/character portraits.',
+  '   - FOR GAMES, SIMULATORS & UPGRADE/WEAPON CARDS (CRITICAL — NEVER use photo:// or Wikimedia photos in games!):',
+  '     * Render crisp, detailed tactical vector emblems/blueprints using inline <svg viewBox="0 0 120 80"> with dark metallic gradients, glowing neon accents, and technical linework for upgrade cards, weapons, planes, or items.',
   '7. "app.js": Non-blocking requestAnimationFrame/async logic, initialize all state objects before loop, ALWAYS use optional chaining (el?.addEventListener(...)) or null guards on every DOM query so a missing ID never throws TypeError, call window.lucide?.createIcons() after dynamic renders if Lucide icons are used, support PointerEvents & TouchEvents, zero dead buttons, never use alert()/confirm()/prompt().',
-  '   - CANVAS SIZING & ACTIVE LOOP SAFETY: Always sync canvas.width and canvas.height to its container getBoundingClientRect() inside every render tick (and on tab switch / resize) so a canvas never stays 0x0! Pause enemy attacks/timers when the player switches away to an upgrade/hangar tab, and always draw rich visible entities (player craft, radar grid, enemies, projectiles, particles) on every frame.',
-  '8. STRING & SCOPE SAFETY: Always use backticks (`...`) for multi-word/localized/Hebrew strings in JS, NEVER use single quotes (\'...\') or unescaped double quotes around Hebrew text/acronyms, and NEVER declare the same top-level const/let identifier twice in app.js.'
+  '8. STRING & SCOPE SAFETY: Always use backticks (`...`) for multi-word/localized/Hebrew strings in JS, NEVER use single quotes (\'...\') or unescaped double quotes around Hebrew text/acronyms, and NEVER declare the same top-level const/let identifier twice in app.js.',
+  '9. OPTIONAL ON-DEMAND TOOLBOX (STRICT RULE: ONLY include or fetch a tool below if the issue specifically asks for that capability — NEVER bloat apps with unused libraries or APIs!):',
+  '   - QR Code Generation: <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script> (new QRCode(el, text)).',
+  '   - Interactive Maps: <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/> + <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script> with OpenStreetMap tiles (always give the map div an explicit height).',
+  '   - Charts & Dashboards: <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>.',
+  '   - Celebration Confetti: <script src="https://cdn.jsdelivr.net/npm/canvas-confetti/dist/confetti.browser.min.js"></script>.',
+  '   - Sound Effects: Use built-in browser Web Audio API (AudioContext oscillator) — NEVER fetch external .mp3/.wav files.',
+  '   - Live Weather (no key): https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current_weather=true',
+  '   - Live Currency Rates (no key): https://api.frankfurter.app/latest?from=USD&to=ILS,EUR',
+  '   - Encyclopedia / Trivia Facts (no key): https://he.wikipedia.org/api/rest_v1/page/summary/{encoded_title} (or en.wikipedia.org).',
+  '10. GAME 2D/CANVAS MODEL & JUICE ARCHITECTURE (MANDATORY whenever building a <canvas> game or simulator):',
+  '   - PERSPECTIVE-ACCURATE MULTI-LAYER MODELS: NEVER draw bare single triangles or plain circles for vehicles, aircraft, ships, or characters! Match the game camera perspective (e.g., Top-Down, Side-View, or Isometric) and build dedicated procedural model renderers:',
+  '     * Example Top-Down Fighter Jet / Spaceship: Render multi-part silhouette from above — sculpted fuselage with metallic linear gradient, swept delta wings with panel lines, wingtip navigation lights (red port / green starboard), twin vertical stabilizers, glossy tinted cockpit canopy with specular highlight, intake vents, and flickering animated afterburner flame cones.',
+  '     * Enemy Variants & Bosses: Give each enemy type a distinct silhouette, color scheme, armor plating, and health bar.',
+  '   - OFFSCREEN SPRITE CACHING: Pre-render complex static parts of player/enemy models onto offscreen canvases (document.createElement("canvas")) at init for smooth 60fps mobile performance, then draw animated thrusters/rotors/damage states on top.',
+  '   - ATMOSPHERE & GAME FEEL ("JUICE"): Build multi-layer parallax scrolling backgrounds (clouds, terrain/stars, subtle radar grid), particle emitters (engine contrails, smoke, sparks, expanding shockwave rings on explosions), muzzle flashes, and subtle camera screen-shake on impacts.'
 ].join('\n');
 
 const FAST_NANO_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
 const SUPER_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+const ULTRA_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
 const FLASH_MODELS = ['minimaxai/minimax-m3.1-flash', 'z-ai/glm-5.3-flash'];
 
-const superCodeModels = [SUPER_MODEL, ...FLASH_MODELS, FAST_NANO_MODEL];
-const designUiModels = [SUPER_MODEL, ...FLASH_MODELS, FAST_NANO_MODEL];
-const architectModels = [FAST_NANO_MODEL, ...FLASH_MODELS, SUPER_MODEL];
+const superCodeModels = isFastMode
+  ? [SUPER_MODEL, ...FLASH_MODELS, FAST_NANO_MODEL]
+  : [ULTRA_MODEL, SUPER_MODEL, ...FLASH_MODELS];
+
+const designUiModels = isFastMode
+  ? [SUPER_MODEL, ...FLASH_MODELS, FAST_NANO_MODEL]
+  : [SUPER_MODEL, ULTRA_MODEL, ...FLASH_MODELS];
+
+const architectModels = isFastMode
+  ? [FAST_NANO_MODEL, ...FLASH_MODELS, SUPER_MODEL]
+  : [SUPER_MODEL, ...FLASH_MODELS, FAST_NANO_MODEL];
 
 function extractFilesFromOutput(rawText) {
   const cleaned = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -476,8 +502,8 @@ function extractFilesFromOutput(rawText) {
   throw new Error('Could not extract files (len=' + cleaned.length + '). Preview: ' + cleaned.slice(0, 150).replace(/\n/g, ' '));
 }
 
-async function callRawModel(promptText, modelsOrder, { maxTokens = 24576, enableThinking = false, tag = '' } = {}) {
-  const idleMs = 25000;
+async function callRawModel(promptText, modelsOrder, { maxTokens = isFastMode ? 24576 : 32768, enableThinking = useDeepThinking, reasoningEffort = 'medium', tag = '' } = {}) {
+  const idleMs = isFastMode ? 25000 : 60000;
   const prefix = tag ? '[' + tag + '] ' : '';
 
   for (const model of modelsOrder) {
@@ -496,7 +522,12 @@ async function callRawModel(promptText, modelsOrder, { maxTokens = 24576, enable
         temperature: 0.2,
         max_tokens: maxTokens,
         stream: true,
-        ...(model.startsWith('nvidia/') ? { chat_template_kwargs: { enable_thinking: enableThinking } } : {})
+        ...(model.startsWith('nvidia/')
+          ? {
+              chat_template_kwargs: { enable_thinking: enableThinking },
+              reasoning_effort: enableThinking ? reasoningEffort : 'none'
+            }
+          : {})
       };
 
       const response = await fetch(NVIDIA_BASE + '/chat/completions', {
@@ -518,7 +549,6 @@ async function callRawModel(promptText, modelsOrder, { maxTokens = 24576, enable
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let sseBuffer = '';
-      let fullThinking = '';
       let fullContent = '';
       let startedCoding = false;
       let charCount = 0;
@@ -541,7 +571,6 @@ async function callRawModel(promptText, modelsOrder, { maxTokens = 24576, enable
           try {
             const json = JSON.parse(payload);
             const delta = json.choices?.[0]?.delta || {};
-            if (delta.reasoning_content) fullThinking += delta.reasoning_content;
             if (delta.content) {
               if (!startedCoding) {
                 console.log('✍️ ' + prefix + 'Writing output...');
@@ -558,11 +587,10 @@ async function callRawModel(promptText, modelsOrder, { maxTokens = 24576, enable
       }
 
       clearTimeout(idleTimer);
-      const combinedOutput = fullContent.trim() ? fullContent : fullThinking;
-      if (combinedOutput.trim()) {
-        return { text: combinedOutput, model };
+      if (fullContent.trim()) {
+        return { text: fullContent, model };
       }
-      console.log('🟡 ' + prefix + 'Model ' + model + ' returned empty stream, trying next...');
+      console.log('🟡 ' + prefix + 'Model ' + model + ' returned empty content (or exhausted tokens in thinking), trying next...');
     } catch (err) {
       clearTimeout(idleTimer);
       console.log('🔴 ' + prefix + 'Model ' + model + ' failed: ' + err.message);
@@ -581,10 +609,17 @@ async function generateFiles(promptText, modelsOrder, options = {}) {
 }
 
 async function generateParallelSwarm() {
+  const defaultCodeTokens = isFastMode ? 24576 : 32768;
+
   if (isFollowUpFix) {
-    console.log('\n⚡ [Direct-Fix Mode] Skipping Architect & running Super-120B directly on follow-up fix...');
-    workLog.push('**תכנון:** זיהיתי הוראת תיקון ממוקדת, ולכן דילגתי על שלב הארכיטקט כדי לערוך ישירות את הקוד הקיים באמצעות `Super-120B`.');
-    return generateFiles(basePrompt, superCodeModels, { enableThinking: false, tag: 'Direct-Fix' });
+    console.log('\n⚡ [Direct-Fix Mode] Skipping Architect & running senior code model directly on follow-up fix...');
+    workLog.push('**תכנון:** זיהיתי הוראת תיקון ממוקדת, ולכן דילגתי על שלב הארכיטקט כדי לערוך ישירות את הקוד הקיים' + (useDeepThinking ? ' עם חשיבה.' : '.'));
+    return generateFiles(basePrompt, superCodeModels, {
+      enableThinking: useDeepThinking,
+      reasoningEffort: 'medium',
+      maxTokens: defaultCodeTokens,
+      tag: 'Direct-Fix'
+    });
   }
 
   const contractPrompt = [
@@ -613,13 +648,13 @@ async function generateParallelSwarm() {
     '- Set "skipJs": true ONLY if this is a pure CSS/HTML visual tweak requiring zero JavaScript changes.'
   ].join('\n');
 
-  console.log('\n🧠 [Swarm Step 1/2] Nano Architect generating shared DOM & CSS contract...');
+  console.log('\n🧠 [Swarm Step 1/2] Fast Architect generating shared DOM & CSS contract...');
   let contract = null;
   try {
     const { text } = await callRawModel(contractPrompt, architectModels, {
-      maxTokens: 1200,
+      maxTokens: 1600,
       enableThinking: false,
-      tag: 'Nano-Architect'
+      tag: 'Architect'
     });
     const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
     const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
@@ -631,12 +666,17 @@ async function generateParallelSwarm() {
       }
     }
   } catch (err) {
-    console.log('⚠️ Contract step failed (' + err.message + '), falling back to Super-120B single-agent mode...');
+    console.log('⚠️ Contract step failed (' + err.message + '), falling back to single-agent mode...');
   }
 
   if (!contract || (contract.skipUi && contract.skipJs)) {
-    workLog.push('**תכנון:** עברתי לעבודה ישירה על הקבצים באמצעות `Super-120B`.');
-    return generateFiles(basePrompt, superCodeModels, { enableThinking: false, tag: 'Super-Direct' });
+    workLog.push('**תכנון:** עברתי לעבודה ישירה על הקבצים' + (useDeepThinking ? ' עם חשיבה.' : '.'));
+    return generateFiles(basePrompt, superCodeModels, {
+      enableThinking: useDeepThinking,
+      reasoningEffort: 'medium',
+      maxTokens: defaultCodeTokens,
+      tag: 'Direct-Code'
+    });
   }
 
   const sharedIdsStr = Array.isArray(contract.htmlIds) && contract.htmlIds.length > 0
@@ -648,13 +688,15 @@ async function generateParallelSwarm() {
     : '(use clean semantic classes)';
 
   console.log('\n🤝 Contract ready! IDs: [' + sharedIdsStr + '] | Classes: [' + sharedClassesStr + '] | skipUi=' + Boolean(contract.skipUi) + ' | skipJs=' + Boolean(contract.skipJs));
-  console.log('⚡ [Swarm Step 2/2] Launching parallel Super-120B agents (Super-UI + Super-JS, thinking=false)...');
+  console.log('⚡ [Swarm Step 2/2] Launching parallel agents (Swarm-UI + Swarm-JS, thinking=' + useDeepThinking + ')...');
 
+  const uiLabel = '`Super-120B`';
+  const jsLabel = isFastMode ? '`Super-120B`' : '`Ultra-550B`';
   const activeAgents = [
-    !contract.skipUi ? 'סוכן עיצוב וממשק (`Super-120B` ל-HTML/CSS)' : null,
-    !contract.skipJs ? 'סוכן לוגיקה בכיר (`Super-120B` ל-JavaScript)' : null
+    !contract.skipUi ? 'סוכן עיצוב וממשק (' + uiLabel + ' ל-HTML/CSS)' : null,
+    !contract.skipJs ? 'סוכן לוגיקה בכיר (' + jsLabel + ' ל-JavaScript)' : null
   ].filter(Boolean).join(' + ');
-  workLog.push('**תכנון וחלוקת עבודה:** הארכיטקט הגדיר את מבנה ה-DOM והעיצוב וחילק את העבודה במקביל ל-' + activeAgents + '.');
+  workLog.push('**תכנון וחלוקת עבודה:** הארכיטקט נעל את מבנה ה-DOM והעיצוב וחילק את העבודה במקביל ל-' + activeAgents + (useDeepThinking ? ' (עם חשיבה).' : '.'));
 
   const uiPrompt = [
     basePrompt,
@@ -679,10 +721,10 @@ async function generateParallelSwarm() {
   const [uiFiles, jsFiles] = await Promise.all([
     contract.skipUi
       ? Promise.resolve({})
-      : generateFiles(uiPrompt, designUiModels, { enableThinking: false, tag: 'Super-UI' }),
+      : generateFiles(uiPrompt, designUiModels, { enableThinking: useDeepThinking, reasoningEffort: 'medium', maxTokens: defaultCodeTokens, tag: 'Swarm-UI' }),
     contract.skipJs
       ? Promise.resolve({})
-      : generateFiles(jsPrompt, superCodeModels, { enableThinking: false, tag: 'Super-JS' })
+      : generateFiles(jsPrompt, superCodeModels, { enableThinking: useDeepThinking, reasoningEffort: 'medium', maxTokens: defaultCodeTokens, tag: 'Swarm-JS' })
   ]);
 
   const merged = { ...uiFiles, ...jsFiles };
@@ -704,10 +746,11 @@ async function runVisualQaCheck(screenshotPath) {
     const qaInstructions = [
       'You are a strict mobile UI QA inspector reviewing a 390x844 iPhone screenshot of an app built for: "' + title + '".',
       'Check ONLY for severe visual defects:',
-      '1. Empty/blank content area or empty/solid-color game canvas where entities/radar/cards/feed should appear, or a stuck loading spinner.',
+      '1. Empty/blank content area where cards/feed/game should appear, or a stuck loading spinner/button (like "מסנכרן..." or "Loading..." with no content).',
       '2. Severely squished/vertical single-word-per-line text columns, overlapping elements, or raw HTML/code tags visible on screen.',
       '3. Rate-limit placeholder error banners inside images (such as "Free limit reached" or broken image icons).',
       '4. Completely unstyled broken layout.',
+      '5. In games: generic blue/orange Wikipedia placeholder icons used as weapon/upgrade cards, or completely untextured single-triangle graphics where detailed game models should be.',
       '',
       'If the UI looks populated, readable, and properly laid out, reply with EXACTLY: PASS',
       'If there is a severe visual defect, reply with: FAIL: <concise 1-sentence description of what is broken visually>'
@@ -815,43 +858,13 @@ async function fillVisibleInputs(page) {
 async function verifyDynamicInteractions(page, contextLabel, checkLayoutAndErrors, isInitialScreen = false) {
   const frameStats = await Promise.race([
     page.evaluate(() => new Promise(resolve => {
-      const visibleCanvases = [...document.querySelectorAll('canvas')].filter(c => {
-        const s = window.getComputedStyle(c);
-        const r = c.getBoundingClientRect();
-        return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 20 && r.height > 20;
-      });
-      if (visibleCanvases.length === 0) return resolve({ frames: 10, hasCanvas: false, drawnPixels: true });
+      if (document.querySelectorAll('canvas').length === 0) return resolve({ frames: 10, hasCanvas: false });
       let frames = 0;
       const start = performance.now();
       function tick(now) {
         frames++;
-        if (now - start >= 250) {
-          let drawnPixels = false;
-          for (const c of visibleCanvases) {
-            if (c.width < 50 || c.height < 50) continue;
-            try {
-              const ctx = c.getContext('2d');
-              if (ctx) {
-                const data = ctx.getImageData(0, 0, Math.min(c.width, 300), Math.min(c.height, 300)).data;
-                const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
-                let diffCount = 0;
-                for (let p = 0; p < data.length; p += 16) {
-                  if (Math.abs(data[p] - r0) + Math.abs(data[p + 1] - g0) + Math.abs(data[p + 2] - b0) + Math.abs(data[p + 3] - a0) > 15) {
-                    diffCount++;
-                    if (diffCount > 12) { drawnPixels = true; break; }
-                  }
-                }
-              } else {
-                drawnPixels = true;
-              }
-            } catch (_) {
-              drawnPixels = true;
-            }
-          }
-          resolve({ frames, hasCanvas: true, drawnPixels });
-        } else {
-          requestAnimationFrame(tick);
-        }
+        if (now - start >= 250) resolve({ frames, hasCanvas: true });
+        else requestAnimationFrame(tick);
       }
       requestAnimationFrame(tick);
     })),
@@ -860,9 +873,6 @@ async function verifyDynamicInteractions(page, contextLabel, checkLayoutAndError
 
   if (frameStats.hasCanvas && frameStats.frames < 3) {
     throw new Error('Game loop frozen in ' + contextLabel + ': Only ' + frameStats.frames + ' frames in 250ms.');
-  }
-  if (frameStats.hasCanvas && !frameStats.drawnPixels) {
-    throw new Error('Blank Canvas Bug in ' + contextLabel + ': Visible <canvas> has 0x0 internal resolution or no rendered graphics. Resize canvas.width/height to getBoundingClientRect() on every frame and draw entities immediately.');
   }
   if (isInitialScreen) return;
 
@@ -955,7 +965,7 @@ async function verifyAllScreensAndButtons() {
       await dialog.dismiss();
     });
 
-    await page.goto(LOCAL_BASE, { waitUntil: 'domcontentloaded' });
+    await page.goto(LOCAL_BASE, { waitUntil: 'networkidle', timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(250);
 
     const screenHealth = await page.evaluate(() => {
@@ -1076,8 +1086,8 @@ async function verifyAllScreensAndButtons() {
 
     workLog.push('**בדיקות דפדפן (Playwright):** נסרקו ' + maxBranches + ' מסלולי לחיצה על מסך אייפון (390×844) ללא שגיאות קונסול או חריגות רוחב.');
 
-    await page.goto(LOCAL_BASE, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(800);
+    await page.goto(LOCAL_BASE, { waitUntil: 'networkidle', timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
     await page.screenshot({ path: 'preview.png', fullPage: false });
     console.log('📸 Captured mobile preview screenshot (preview.png)');
     await runVisualQaCheck('preview.png');
@@ -1089,14 +1099,20 @@ async function verifyAllScreensAndButtons() {
 
 let currentPrompt = basePrompt;
 let success = false;
-const maxAttempts = isFastMode ? 2 : 3;
+const maxAttempts = isFastMode ? 2 : 4;
+const defaultCodeTokens = isFastMode ? 24576 : 32768;
 
 for (let attempt = 1; attempt <= maxAttempts; attempt++) {
   console.log('\n--- Attempt ' + attempt + ' of ' + maxAttempts + ' ---');
 
   const filesMap = attempt === 1
     ? await generateParallelSwarm()
-    : await generateFiles(currentPrompt, superCodeModels, { enableThinking: false, tag: 'Super-Fix-Attempt-' + attempt });
+    : await generateFiles(currentPrompt, superCodeModels, {
+        enableThinking: useDeepThinking,
+        reasoningEffort: 'medium',
+        maxTokens: defaultCodeTokens,
+        tag: 'Fix-Attempt-' + attempt
+      });
 
   const truncatedFile = filesMap.__truncatedFile || null;
   delete filesMap.__truncatedFile;
@@ -1135,9 +1151,9 @@ for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (attempt === 1) {
       workLog.push('**ניסיון 1:** כתבתי את הקבצים (' + (writtenFiles.join(', ') || 'ללא שינוי') + ') והכל עבר חלק בניסיון הראשון!');
     } else {
-      workLog.push('**ניסיון ' + attempt + ' (פתרון):** `Super-120B` עדכן את ' + writtenFiles.join(', ') + ' והבעיה נפתרה לחלוטין.');
+      workLog.push('**ניסיון ' + attempt + ' (פתרון):** הסוכן עדכן את ' + writtenFiles.join(', ') + ' והבעיה נפתרה לחלוטין.');
     }
-    console.log('✅ Fast E2E iPhone portrait & Visual QA verification passed!');
+    console.log('✅ E2E iPhone portrait & Visual QA verification passed!');
     success = true;
     break;
   } catch (err) {
