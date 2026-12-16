@@ -3,52 +3,173 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>כנף 101 — סגירת מרחב</title>
+<title>קרב אווירי טקטי — AAA מובייל</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;700&family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;700;900&family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
 <script src="https://unpkg.com/lucide@latest"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="app">
-  <div id="landing" class="landing">
-    <h1>כנף 101</h1>
-    <p>סימולטור קרב טקטי טופ-דאון</p>
-    <button id="btn-start" class="btn-primary">התחל משחק</button>
+<div id="app-root">
+  <div id="landing-view" class="view landing active">
+    <div class="landing-content">
+      <h1 class="game-title">קרב אווירי טקטי</h1>
+      <p class="game-subtitle">מרחב אווירי והאנגר חימוש</p>
+      <button id="btn-start" class="btn-primary btn-large">התחל משחק</button>
+    </div>
   </div>
 
-  <div id="hud" class="hud-bar" style="display:none">
-    <div class="hud-item"><span id="wave">גל: <span id="wave-val">1</span></span></div>
-    <div class="hud-item hull-wrap"><div class="hull-bar"><div id="hull" class="hud-bar-fill"></div></div><span id="hull-pct">100%</span></div>
-    <div class="hud-item"><span id="flares">נורים: <span id="flares-val">3</span></span></div>
-    <button id="sound-toggle" class="action-btn hud-sound" title="הפעל/השתיק קול"><i data-lucide="volume-2"></i></button>
-  </div>
+  <header id="top-hud" class="top-hud hidden">
+    <div id="wave-counter" class="hud-item">גל <span class="hud-value">1</span></div>
+    <div class="hud-item hull-section">
+      <div id="hull-bar" class="hull-bar"><div id="hull-fill" class="progress-fill" style="width:100%"></div></div>
+      <span id="hull-text" class="hull-text">100%</span>
+    </div>
+    <div id="flare-counter" class="hud-item">נורים: <span class="hud-value">3</span>/3</div>
+    <div id="score-balance" class="hud-item">ניקוד: <span class="hud-value">0</span></div>
+    <button id="audio-toggle" class="hud-item btn-icon" aria-label="השתק/הפעל צליל"><i data-lucide="volume-2"></i></button>
+  </header>
 
-  <nav id="nav" style="display:none">
-    <button id="tab-airspace" class="nav-tab nav-tab-active">מרחב אווירי</button>
-    <button id="tab-hangar" class="nav-tab">האנגר חימוש</button>
+  <nav id="tab-bar" class="tab-bar hidden">
+    <button id="tab-airspace" class="tab-btn tab-active" data-tab="airspace">מרחב אווירי</button>
+    <button id="tab-hangar" class="tab-btn" data-tab="hangar">האנגר חימוש</button>
   </nav>
 
-  <div id="airspace" class="canvas-container">
-    <canvas id="canvas"></canvas>
-    <div id="joystick" class="joystick">
-      <div class="joystick-base"></div>
-      <div class="joystick-knob"></div>
+  <div id="airspace-view" class="view tab-panel active hidden">
+    <canvas id="game-canvas"></canvas>
+    <div id="boss-banner" class="boss-warning hidden">
+      <div class="boss-inner">
+        <span class="boss-alert">⚠️ התראת איום כבד!</span>
+        <div class="boss-hp-wrap">
+          <div id="boss-hp-bar" class="boss-hp-bar"><div id="boss-hp-fill" class="progress-fill" style="width:100%"></div></div>
+          <span id="boss-hp-text" class="boss-hp-text">100%</span>
+        </div>
+      </div>
     </div>
-    <button id="btn-fire" class="action-btn fire"><i data-lucide="zap"></i><span>ירי</span></button>
-    <button id="btn-flare" class="action-btn flare"><i data-lucide="circle"></i><span>הטעיה</span></button>
+    <div id="joystick-zone" class="joystick-zone">
+      <div id="joystick-base" class="joystick-base"></div>
+      <div id="joystick-stick" class="joystick-stick"></div>
+    </div>
+    <div class="tactical-actions">
+      <button id="btn-flare" class="btn-tactical btn-secondary" aria-label="הטעיה"><i data-lucide="sparkles"></i><span>הטעיה</span></button>
+      <button id="btn-fire" class="btn-tactical btn-primary" aria-label="ירי"><i data-lucide="zap"></i><span>ירי</span></button>
+    </div>
   </div>
 
-  <div id="hangar" class="hangar-section">
-    <div class="pilot-card">
-      <img id="wingman-portrait" class="portrait" src="https://api.dicebear.com/9.x/notionists/svg?seed=wingman-1" alt="טייס משנה">
-      <div id="wingman-callout" class="callout">מוכן לפקודה, מפקד.</div>
+  <div id="hangar-view" class="view tab-panel hidden">
+    <div id="hangar-grid" class="hangar-grid">
+      <div id="card-radar" class="card card-locked">
+        <div class="card-head">
+          <h3 class="card-title">מכ"ם טקטי</h3>
+          <span id="card-radar-level" class="card-level">רמה 1/5</span>
+        </div>
+        <div class="card-body">
+          <svg viewBox="0 0 120 80" class="blueprint radar-blueprint" aria-hidden="true">
+            <defs><linearGradient id="gradRadar" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/></linearGradient></defs>
+            <rect width="120" height="80" rx="8" fill="url(#gradRadar)" stroke="#06b6d4" stroke-width="1"/>
+            <circle cx="60" cy="40" r="28" fill="none" stroke="#06b6d4" stroke-width="1" opacity="0.5"/>
+            <circle cx="60" cy="40" r="20" fill="none" stroke="#06b6d4" stroke-width="1" opacity="0.3"/>
+            <line x1="60" y1="40" x2="88" y2="40" stroke="#10b981" stroke-width="2" stroke-linecap="round"/>
+            <path d="M 60 40 L 88 40 A 28 28 0 0 1 88 40 Z" fill="#10b981" opacity="0.2"/>
+            <circle cx="60" cy="40" r="3" fill="#10b981"/>
+          </svg>
+        </div>
+        <div class="card-foot">
+          <span class="card-cost">100 נקודות</span>
+          <button class="btn-upgrade btn-secondary">שדרוג</button>
+        </div>
+      </div>
+
+      <div id="card-engine" class="card card-locked">
+        <div class="card-head">
+          <h3 class="card-title">מנוע סילון</h3>
+          <span id="card-engine-level" class="card-level">רמה 1/5</span>
+        </div>
+        <div class="card-body">
+          <svg viewBox="0 0 120 80" class="blueprint engine-blueprint" aria-hidden="true">
+            <defs><linearGradient id="gradEngine" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/></linearGradient></defs>
+            <rect width="120" height="80" rx="8" fill="url(#gradEngine)" stroke="#06b6d4" stroke-width="1"/>
+            <path d="M 20 60 Q 60 20 100 60" fill="none" stroke="#06b6d4" stroke-width="2"/>
+            <path d="M 40 60 L 40 70 L 80 70 L 80 60" fill="#06b6d4" opacity="0.2"/>
+            <rect x="50" y="55" width="20" height="15" rx="2" fill="#10b981"/>
+            <line x1="30" y1="50" x2="90" y2="50" stroke="#06b6d4" stroke-width="1" stroke-dasharray="4 4"/>
+          </svg>
+        </div>
+        <div class="card-foot">
+          <span class="card-cost">150 נקודות</span>
+          <button class="btn-upgrade btn-secondary">שדרוג</button>
+        </div>
+      </div>
+
+      <div id="card-flares" class="card card-locked">
+        <div class="card-head">
+          <h3 class="card-title">מערכת נורים</h3>
+          <span id="card-flares-level" class="card-level">רמה 1/5</span>
+        </div>
+        <div class="card-body">
+          <svg viewBox="0 0 120 80" class="blueprint flares-blueprint" aria-hidden="true">
+            <defs><linearGradient id="gradFlares" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/></linearGradient></defs>
+            <rect width="120" height="80" rx="8" fill="url(#gradFlares)" stroke="#06b6d4" stroke-width="1"/>
+            <rect x="45" y="10" width="30" height="12" rx="2" fill="#06b6d4" opacity="0.3"/>
+            <circle cx="30" cy="45" r="6" fill="#ef4444"/>
+            <circle cx="60" cy="45" r="6" fill="#f59e0b"/>
+            <circle cx="90" cy="45" r="6" fill="#10b981"/>
+            <line x1="30" y1="51" x2="30" y2="60" stroke="#ef4444" stroke-width="2"/>
+            <line x1="60" y1="51" x2="60" y2="60" stroke="#f59e0b" stroke-width="2"/>
+            <line x1="90" y1="51" x2="90" y2="60" stroke="#10b981" stroke-width="2"/>
+          </svg>
+        </div>
+        <div class="card-foot">
+          <span class="card-cost">120 נקודות</span>
+          <button class="btn-upgrade btn-secondary">שדרוג</button>
+        </div>
+      </div>
+
+      <div id="card-missiles" class="card card-locked">
+        <div class="card-head">
+          <h3 class="card-title">טילים מונחים</h3>
+          <span id="card-missiles-level" class="card-level">רמה 1/5</span>
+        </div>
+        <div class="card-body">
+          <svg viewBox="0 0 120 80" class="blueprint missile-blueprint" aria-hidden="true">
+            <defs><linearGradient id="gradMissile" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/></linearGradient></defs>
+            <rect width="120" height="80" rx="8" fill="url(#gradMissile)" stroke="#06b6d4" stroke-width="1"/>
+            <path d="M 20 70 L 50 30 L 80 70 Z" fill="none" stroke="#06b6d4" stroke-width="2"/>
+            <rect x="45" y="25" width="10" height="30" rx="2" fill="#10b981" opacity="0.8"/>
+            <path d="M 45 25 L 40 20 L 50 20 Z" fill="#10b981"/>
+            <circle cx="50" cy="55" r="3" fill="#06b6d4"/>
+            <rect x="30" y="60" width="5" height="10" fill="#06b6d4" opacity="0.5"/>
+            <rect x="65" y="60" width="5" height="10" fill="#06b6d4" opacity="0.5"/>
+          </svg>
+        </div>
+        <div class="card-foot">
+          <span class="card-cost">200 נקודות</span>
+          <button class="btn-upgrade btn-secondary">שדרוג</button>
+        </div>
+      </div>
     </div>
-    <div id="loadout-grid" class="loadout-grid"></div>
-    <div id="status" class="status-msg"></div>
+
+    <div id="briefing-banner" class="briefing-banner">
+      <div class="briefing-inner">
+        <div class="briefing-icon">
+          <svg viewBox="0 0 120 80" class="emblem" aria-hidden="true">
+            <defs><linearGradient id="gradEmblem" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#06b6d4"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs>
+            <circle cx="60" cy="40" r="35" fill="none" stroke="url(#gradEmblem)" stroke-width="3"/>
+            <path d="M 30 40 Q 60 15 90 40" fill="none" stroke="url(#gradEmblem)" stroke-width="2"/>
+            <circle cx="60" cy="40" r="10" fill="#0f172a" stroke="url(#gradEmblem)" stroke-width="2"/>
+            <path d="M 50 35 L 60 45 L 70 35" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="briefing-text">
+          <h3>גל הבא מתקרב, היכון.</h3>
+        </div>
+        <button id="btn-next-wave" class="btn-primary">השק את הגל הבא</button>
+      </div>
+    </div>
   </div>
 </div>
-<script defer src="app.js"></script>
+<script>window.addEventListener('DOMContentLoaded', () => { window.lucide?.createIcons(); });</script>
+<script src="app.js" defer></script>
 </body>
 </html>
